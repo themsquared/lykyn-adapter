@@ -1,23 +1,22 @@
 #!/usr/bin/env node
 /**
- * Dry-run a Lykyn apply from a Shroom Labs grow-profile stage.
+ * Dry-run or apply a Lykyn settings patch from a Shroom Labs grow-profile stage
+ * or from an examples/*.json file.
  *
  *   node scripts/lykyn-apply.js
- *   node scripts/lykyn-apply.js --stage-file path/to/stage.json
- *   node scripts/lykyn-apply.js --apply
+ *   node scripts/lykyn-apply.js --stage-file examples/black-oyster-fruiting.json
+ *   node scripts/lykyn-apply.js --stage-file path/to/stage.json --apply
  *
- * Dry run is the default. --apply is blocked until the protocol is captured.
- * Nothing is sent. Credentials, if you set any, come from the environment only.
+ * Dry run is the default. --apply POSTs to the local stand-in (CONTROL_URL).
  */
 import { readFileSync } from "node:fs";
-import { pathToFileURL } from "node:url";
 import {
-  PROTOCOL_PENDING,
   STATUS,
   applyStage,
   configFromEnv,
   LykynComingSoonError,
   LykynError,
+  stageSetpoints,
 } from "../src/adapters/lykyn.js";
 
 export function parseArgs(argv) {
@@ -37,6 +36,10 @@ export function parseArgs(argv) {
 function loadStage(stageFile, stageId) {
   if (!stageFile) return undefined;
   const raw = JSON.parse(readFileSync(stageFile, "utf8"));
+  // Lykyn settings JSON from examples/ already looks like a patch.
+  if (raw.minHum != null || raw.selectedMushroom != null) {
+    return { __lykynPatch: raw };
+  }
   if (Array.isArray(raw.stages)) {
     if (stageId) {
       const hit = raw.stages.find((s) => s.id === stageId);
@@ -52,12 +55,12 @@ function printHelp(out) {
   out.write(`lykyn-apply: Shroom Labs outside-control CLI for the Lykyn box.
 
   node scripts/lykyn-apply.js
-  node scripts/lykyn-apply.js --stage-file path/to/stage.json
+  node scripts/lykyn-apply.js --stage-file examples/black-oyster-fruiting.json
   node scripts/lykyn-apply.js --stage-file path/to/profile.json --stage fruiting
-  node scripts/lykyn-apply.js --apply
+  node scripts/lykyn-apply.js --stage-file examples/black-oyster-fruiting.json --apply
 
-Dry run is the default. --apply is blocked until the protocol is captured.
-Nothing is sent. See docs/protocol.md.
+Dry run is the default. --apply sends the patch to the local stand-in (CONTROL_URL).
+See docs/protocol.md and docs/dns-override.md.
 `);
 }
 
@@ -72,27 +75,32 @@ export async function run(argv = process.argv.slice(2), io = {}) {
     return 0;
   }
 
-  configFromEnv(env);
+  out.write(JSON.stringify({ status: STATUS, env: configFromEnv(env) }, null, 2) + "\n");
 
   try {
     const stage = loadStage(args.stageFile, args.stageId);
-    const result = await applyStage({ stage, apply: args.apply });
-    out.write(`status: hardware=${STATUS.hardware} protocol=${STATUS.protocol} adapter=${STATUS.adapter}\n`);
-    out.write(`dry run, nothing sent. ${result.reason}\n`);
-    if (result.plan?.intended && Object.keys(result.plan.intended).length) {
-      out.write(`intended (profile fields, not Lykyn API fields): ${JSON.stringify(result.plan.intended)}\n`);
+    if (stage?.__lykynPatch) {
+      const plan = { source: "lykyn-settings-json", note: "Raw Lykyn settings patch.", intended: stage.__lykynPatch };
+      if (!args.apply) {
+        out.write(JSON.stringify({ applied: false, blocked: false, reason: "dry-run", plan }, null, 2) + "\n");
+        return 0;
+      }
+      const { createLykynClient } = await import("../src/adapters/lykyn.js");
+      const client = createLykynClient(configFromEnv(env));
+      const result = await client.setSetpoints(stage.__lykynPatch);
+      out.write(JSON.stringify({ applied: true, plan, result }, null, 2) + "\n");
+      return 0;
     }
+    const result = await applyStage({ stage, apply: args.apply, controlUrl: env.CONTROL_URL });
+    out.write(JSON.stringify(result, null, 2) + "\n");
     return 0;
   } catch (e) {
-    if (e instanceof LykynComingSoonError) {
-      err.write(`${e.message}\n`);
-      err.write(`${PROTOCOL_PENDING}\n`);
-      return 1;
-    }
-    err.write(`${e instanceof Error ? e.message : e}\n`);
+    err.write(String(e?.stack || e) + "\n");
+    if (e instanceof LykynComingSoonError || e instanceof LykynError) return 2;
     return 1;
   }
 }
 
-const invokedDirectly = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
-if (invokedDirectly) process.exit(await run());
+if (import.meta.url === `file://${process.argv[1]}` || process.argv[1]?.endsWith("lykyn-apply.js")) {
+  process.exit(await run());
+}

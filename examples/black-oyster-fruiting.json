@@ -1,0 +1,22 @@
+{
+  "selectedMushroom": "OysterBlackPearl",
+  "controlType": "SMART",
+  "minTemp": 14,
+  "maxTemp": 18,
+  "minHum": 85,
+  "maxHum": 92,
+  "lightMode": "MANUAL",
+  "lightColor": "#FFFFFF",
+  "lightBrightness": 50,
+  "lightAnimation": "AURORA",
+  "smart": {
+    "humidifier": true,
+    "light": true,
+    "airinOn": 3,
+    "airinOff": 1,
+    "airoutOn": 2,
+    "airoutOff": 1,
+    "humidifierOnDuration": 5,
+    "humidifierBelowMinDuration": 10
+  }
+}

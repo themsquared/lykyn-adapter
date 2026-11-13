@@ -1,93 +1,110 @@
 # Lykyn protocol notes
 
-Fill this from a real capture after the box arrives. Write only what you observed. Do not invent values.
+Filled from a read-only dump of a stock MUSHROOM box on firmware 0.17.0 and from its live serial log. No endpoints were invented beyond what the dump and the log showed.
 
-Captures, HAR files, tokens, and `.env` stay local. They are gitignored. Do not commit them.
+Captures, HAR files, tokens, Wi-Fi names, device ids, and `.env` stay local. They are gitignored. Do not commit them.
 
 ## Status
 
-Unknown until capture.
+Protocol for outside control is known. The adapter and Socket.IO stand-in implement it. A live LAN proof against a stock box still needs a TLS certificate the box trusts for the name `lykyn.app` (see [dns-override.md](dns-override.md)).
 
-Hardware is arriving. App traffic has not been sniffed. The adapter is a stub.
+Hardware: ESP32-C3, 4MB flash, dual OTA slots. Security fuses off (no secure boot, no flash encryption, JTAG open). Effort to reflash is low, but this project does not reflash.
 
 ## Auth
 
-Unknown until capture.
+Socket.IO Engine.IO v4 handshake to `lykyn.app`.
 
-- Method (email/password, token, OAuth, local pairing, other): unknown until capture
-- Login request: unknown until capture
-- Token header or cookie name: unknown until capture
-- Token lifetime / refresh: unknown until capture
-- MFA or device pairing: unknown until capture
+- Method: Socket.IO `auth` object on CONNECT. Firmware strings include the keys `token` and `hardwareVersion`, plus the literal `arduino`.
+- The stand-in logs the auth key names and a short hash of `token` on first connect. Confirm the live shape from that log.
+- Claim: `POST https://lykyn.app/api/device/add` (JSON). Seen in firmware. Used once when the box is added to an account.
+- SoftAP / BLE provisioning also carry a `userId` / `user_id` into that claim.
 
 ## Base URL
 
-Unknown until capture.
+- Cloud host: `lykyn.app` (TLS, port 443)
+- Socket path: `/socket.io/?EIO=4`
+- SoftAP (provisioning only): `192.168.4.1`, routes `/connect` and `/data`
+- Local API while on home Wi-Fi: none. Common ports were closed in RUNNING mode.
 
-- Cloud host: unknown until capture
-- Local host or mDNS name: unknown until capture
-- TLS / certificate notes: unknown until capture
-
-Do not guess a host. Leave this blank until a capture shows one.
+Related hosts seen in the website CSP (not confirmed on the device itself): `deeplearn.akillievotomasyon.com.tr`, `lykyn.app.n8n.cloud`.
 
 ## Devices list
 
-Unknown until capture.
-
-- Endpoint: unknown until capture
-- Method: unknown until capture
-- Request fields: unknown until capture
-- Response fields (device id, name, online): unknown until capture
+Not used by the box. Account-side only, through the website / app.
 
 ## Read sensors
 
-Unknown until capture.
+The box pushes telemetry on its own. There is no poll endpoint on the device.
 
-- Endpoint: unknown until capture
-- Method: unknown until capture
-- Observed readings (temperature, humidity, CO2, other): unknown until capture
-- Units: unknown until capture
-- Poll interval used by the app: unknown until capture
+- Event: `updateDevice`
+- Payload: `{ info: { temp, hum, humidifier, light, airin, airout, minTemp, maxTemp, minHum, maxHum, controlType, selectedMushroom, light*, appVersion, hardwareVersion, smart: {...} }, specs: "<factory json string>" }`
+- Units: temperature °C, humidity %
+- Interval: every few seconds while connected
+
+Sensor hardware: Sensirion SHT3x on I2C address 0x44 (temp + RH).
 
 ## Set setpoints
 
-Unknown until capture.
+Cloud → device event. The real cloud sends:
 
-- Endpoint: unknown until capture
-- Method: unknown until capture
-- Writable fields: unknown until capture
-- Units and ranges: unknown until capture
-- Whether a write is a full replace or a patch: unknown until capture
+```
+["getDeviceInfo", { ...settings object same shape as info... }]
+```
+
+The firmware does not hardcode the name `getDeviceInfo`. Any Socket.IO event that is not one of the special commands (`latestVersion`, `reset`, `error`, `requestHealthCheck`, `requestSensorReset`) and that carries a settings JSON is applied and saved to NVS.
+
+Writable fields (observed):
+
+- `minTemp`, `maxTemp`, `minHum`, `maxHum`
+- `controlType`: `SMART` or `MANUAL`
+- `selectedMushroom` (string, e.g. `OysterBlackPearl`)
+- `lightMode`, `lightColor`, `lightBrightness`, `lightAnimation`, emotional colors
+- `smart.humidifier`, `smart.light`, `smart.airinOn`, `smart.airinOff`, `smart.airoutOn`, `smart.airoutOff`, `smart.humidifierOnDuration`, `smart.humidifierBelowMinDuration`
+
+Firmware clamps:
+
+- Humidifier hard-stops at 92% RH
+- Humidifier hard-stops after 2 minutes ON
+- Fan levels in telemetry: 0, 1, 3 (0..3 accepted)
+
+A write is a full settings object the box merges into NVS, not a REST patch.
+
+## Other cloud → device events
+
+- `latestVersion` + version id: OTA check against `https://lykyn.app/versions/` and `https://lykyn.app/api/firmware/latest/MUSHROOM/`
+- `reset`: config reset
+- `error`: error path
+- `requestHealthCheck` → device replies `healthCheckResult`
+- `requestSensorReset` → device replies `sensorResetResult`
 
 ## Rate limits
 
-Unknown until capture.
-
-- Observed 429 or throttle behavior: unknown until capture
-- App retry spacing: unknown until capture
+Unknown. The box emits `updateDevice` every few seconds without complaint.
 
 ## Observed headers
 
-Unknown until capture.
-
-- User-Agent: unknown until capture
-- Auth header: unknown until capture
-- Other required headers: unknown until capture
+Arduino Socket.IO / HTTP client. User-Agent includes `arduino-WebSocket-Client` / `ESP32HTTPClient`.
 
 ## Debug access
 
-Unknown until the box is on the bench.
+- USB-C native USB-Serial/JTAG (Espressif VID 303A / PID 1001)
+- esptool read/write over the same cable
+- Serial log at 115200
+- No case opening required for dump or flash
+- Effort to reflash: low. This project leaves stock firmware on the box.
 
-- UART / serial pads: unknown until capture
-- Local HTTP or MQTT: unknown until capture
-- Effort tier (once rated): unknown until capture
+## GPIO (confirmed)
 
-Rate effort after you look. Do not call the box locked down.
+| Pin | Role |
+|-----|------|
+| 3 | Air inlet fan |
+| 1 | Air outlet fan |
+| 9 | Reset button (INPUT_PULLUP) |
+| 0, 6, 10 | OUTPUT: humidifier, FastLED strip data, and one aux (exact split TBD) |
 
-## How to capture
+## BLE (provisioning only)
 
-1. Use the official Lykyn app on a network you control.
-2. Log in, list devices, read sensors, change one setpoint.
-3. Record the requests. Note method, path, headers, and body shapes.
-4. Write the facts into the sections above. Leave unknown items as unknown.
-5. Keep raw captures out of git.
+- Service `4fafc201-1fb5-459e-8fcc-c5c9c331914b`
+- Characteristic `beb5483e-36e1-4688-b7f5-ea07361b26a8`
+- Nordic UART-style notify `6E400003-B5A3-F393-E0A9-E50E24DCCA9E`
+- JSON commands for Wi-Fi scan and credentials. Not used for day-to-day climate control.
